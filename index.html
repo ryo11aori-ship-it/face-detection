@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#e6ecef">
+<title>顔トラッキング照合（オフライン版）</title>
+<noscript><style>#ld-track, #ld-msg { display: none; }</style></noscript>
+<style>
+html, body { height: 100%; margin: 0; }
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #e6ecef;
+  color: #172235;
+  font: 400 15px/1.7 "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic", YuGothic, Meiryo, "Noto Sans JP", "Noto Sans CJK JP", system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+#ld-box { box-sizing: border-box; width: min(26rem, 100%); padding: 0 1.5rem; }
+#ld-title { margin: 0 0 1rem; font-size: 1rem; font-weight: 600; }
+#ld-track { height: 4px; background: #c8d3da; overflow: hidden; }
+#ld-fill { width: 0; height: 100%; background: #1f6f93; }
+#ld-msg, #ld-err, #ld-hint { margin: .75rem 0 0; font-size: .8125rem; color: #4d5b70; overflow-wrap: anywhere; }
+#ld-msg { font-variant-numeric: tabular-nums; }
+#ld-err { color: #a3324a; font-weight: 600; }
+#ld-retry {
+  margin-top: 1rem; padding: .4rem 1rem;
+  font: inherit; font-size: .875rem; color: #1f6f93;
+  background: none; border: 1px solid currentColor; border-radius: 4px; cursor: pointer;
+}
+#ld-retry:focus-visible { outline: 2px solid #1f6f93; outline-offset: 2px; }
+#ld-box.failed #ld-fill { background: #a3324a; }
+</style>
+</head>
+<body>
+<div id="ld-box">
+  <h1 id="ld-title">顔トラッキング照合（オフライン版）</h1>
+  <div id="ld-track" role="progressbar" aria-labelledby="ld-title" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="ld-fill"></div></div>
+  <p id="ld-msg">データを読み込んでいます…</p>
+  <p id="ld-err" role="alert" hidden></p>
+  <p id="ld-hint" hidden></p>
+  <button type="button" id="ld-retry" hidden>再読み込み</button>
+  <noscript><p>この画面の表示には JavaScript が必要です。有効にしてから再読み込みしてください。</p></noscript>
+</div>
+
+<script>
+/*
+ * 分割された HTML（part1〜part5.html）を、下の PARTS の順にそのまま連結して表示するローダーです。
+ *  - 連結結果は元の index.html とバイト単位で同一です（区切り文字の挿入や書き換えはしません）。
+ *  - 分割ファイルを増減・改名したときは、PARTS を書き換えてください。
+ *    （数値は進捗バーの目安にだけ使います。実際のサイズと違っていても動作します）
+ *  - 元のページは CSP で外部への通信を禁止しているため、全パートを先に取得し切ってから
+ *    ページを書き換えています。
+ */
+(function () {
+  'use strict';
+
+  var PARTS = [
+    ['part1.html', 11000000],
+    ['part2.html', 11000000],
+    ['part3.html', 11000000],
+    ['part4.html', 11000000],
+    ['part5.html', 11004255]
+  ];
+
+  var box = document.getElementById('ld-box');
+  var track = document.getElementById('ld-track');
+  var fill = document.getElementById('ld-fill');
+  var msg = document.getElementById('ld-msg');
+  var errEl = document.getElementById('ld-err');
+  var hint = document.getElementById('ld-hint');
+  var retry = document.getElementById('ld-retry');
+
+  var total = 0;
+  PARTS.forEach(function (p) { total += p[1]; });
+  var loaded = 0;
+  var lastPaint = 0;
+
+  function mb(n) { return (n / 1e6).toFixed(1); }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function showProgress(no, force) {
+    var now = Date.now();
+    if (!force && now - lastPaint < 100) return;
+    lastPaint = now;
+    var pct = Math.min(100, loaded / total * 100);
+    fill.style.width = pct.toFixed(1) + '%';
+    track.setAttribute('aria-valuenow', String(Math.round(pct)));
+    msg.textContent = 'データを読み込んでいます　' + no + ' / ' + PARTS.length +
+      '　（' + mb(Math.min(loaded, total)) + ' / ' + mb(total) + ' MB）';
+  }
+
+  // 1パート分をダウンロードして Blob で返す（進捗は展開後のバイト数で数える）
+  async function download(part, no) {
+    var name = part[0];
+    var res;
+    try {
+      res = await fetch(name);
+    } catch (e) {
+      throw new Error(name + ' に接続できませんでした');
+    }
+    if (!res.ok) throw new Error(name + ' を取得できませんでした（HTTP ' + res.status + '）');
+
+    var blob;
+    try {
+      if (res.body && res.body.getReader) {
+        var reader = res.body.getReader();
+        var chunks = [];
+        for (;;) {
+          var r = await reader.read();
+          if (r.done) break;
+          chunks.push(r.value);
+          loaded += r.value.length;
+          showProgress(no);
+        }
+        blob = new Blob(chunks);
+      } else {
+        blob = await res.blob();
+        loaded += blob.size;
+      }
+    } catch (e) {
+      throw new Error(name + ' の受信が途中で中断されました');
+    }
+    showProgress(no, true);
+    if (blob.size !== part[1] && window.console) {
+      console.warn(name + ' のサイズが想定と異なります（想定 ' + part[1] + ' / 実際 ' + blob.size + ' バイト）');
+    }
+    return blob;
+  }
+
+  function whenLoaded() {
+    return new Promise(function (resolve) {
+      if (document.readyState === 'complete') resolve();
+      else window.addEventListener('load', function () { resolve(); });
+    });
+  }
+
+  function readText(blob) {
+    return blob.text ? blob.text() : new Response(blob).text();
+  }
+
+  async function main() {
+    var blobs = [];
+    for (var k = 0; k < PARTS.length; k++) blobs.push(await download(PARTS[k], k + 1));
+
+    msg.textContent = 'アプリを起動しています…';
+    await whenLoaded();
+    await sleep(30); // 上の表示を描画させてから、ページの書き換えを始める
+
+    // ここから先は元の index.html を書き込む。1パートずつ文字列化して流し込み、メモリを抑える
+    document.open();
+    for (var j = 0; j < blobs.length; j++) {
+      var text = await readText(blobs[j]);
+      blobs[j] = null;
+      document.write(text);
+    }
+    document.close();
+  }
+
+  function fail(err) {
+    if (window.console) console.error(err);
+    var text = err && err.message ? err.message : String(err);
+    var tip = location.protocol === 'file:'
+      ? 'file:// では分割ファイルを読み込めません。https:// のページ（GitHub Pages）か、ローカルサーバー経由で開いてください。'
+      : 'part1.html〜part5.html が index.html と同じ場所にあるか確認し、再読み込みしてください。';
+
+    if (box.isConnected) {
+      box.className = 'failed';
+      msg.hidden = true;
+      errEl.textContent = '読み込めませんでした: ' + text;
+      errEl.hidden = false;
+      hint.textContent = tip;
+      hint.hidden = false;
+      retry.hidden = false;
+      retry.addEventListener('click', function () { location.reload(); });
+    } else {
+      // すでにページを書き換え始めている場合は、書き直してエラーを表示する
+      document.open();
+      document.write(
+        '<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">' +
+        '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+        '<meta name="theme-color" content="#e6ecef"><title>読み込みエラー</title></head>' +
+        '<body style="margin:0;padding:2rem 1.5rem;background:#e6ecef;color:#172235;font:15px/1.7 system-ui,sans-serif">' +
+        '<p style="margin:0;color:#a3324a;font-weight:600">読み込めませんでした: ' + esc(text) + '</p>' +
+        '<p style="color:#4d5b70;font-size:.8125rem">' + esc(tip) + '</p>' +
+        '<p><button type="button" onclick="location.reload()" style="font:inherit;padding:.4rem 1rem">再読み込み</button></p>' +
+        '</body></html>'
+      );
+      document.close();
+    }
+  }
+
+  main().catch(fail);
+})();
+</script>
+</body>
+</html>
